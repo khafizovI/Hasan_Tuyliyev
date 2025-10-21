@@ -56,7 +56,21 @@ def is_admin(user_id: int) -> bool:
 def get_ref_link(user_id: int) -> str:
     return f"https://t.me/{BOT_USERNAME}?start={user_id}"
 
-    keyboard=rows)
+def build_subscribe_kb() -> InlineKeyboardMarkup:
+    join_url: str | None = None
+    if CHANNEL_ID:
+        ch = str(CHANNEL_ID)
+        if ch.startswith("@"):
+            join_url = f"https://t.me/{ch.lstrip('@')}"
+    # Fallback to SUBSCRIPTION_TEXT if it looks like a link (e.g., private invite)
+    if not join_url and SUBSCRIPTION_TEXT and str(SUBSCRIPTION_TEXT).startswith("http"):
+        join_url = str(SUBSCRIPTION_TEXT)
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if join_url:
+        rows.append([InlineKeyboardButton(text="🔔 Kanalga obuna bo‘lish", url=join_url)])
+    rows.append([InlineKeyboardButton(text="✅ A'zo bo'ldim", callback_data="check_sub")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def is_user_subscribed(bot: Bot, user_id: int) -> bool:
