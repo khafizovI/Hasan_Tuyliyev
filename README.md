@@ -5,19 +5,22 @@ Referral + forced-subscription Telegram bot built with Aiogram 3.x and SQLite.
 ## Features
 - Forced subscription to a single channel defined by `CHANNEL_ID` with inline re-check button “✅ A'zo bo'ldim”.
 - Saves users on /start and supports deep-link referrals: `t.me/<your_bot>?start=<user_id>`.
-- Points = number of users who joined via your link.
+- Points = referral count + channel join bonus (1 point for joining channel).
 - User menu:
   - 🔗 Referal havolam
   - 🎯 Ballarim
   - 🎁 Sovrinlar
+  - 🏆 Top 10 ishtirokchi (NEW - leaderboard with medals)
   - 🌐 Internetda biz
   - 👤 Hasan Tuyliyevga yozish
 - Admin panel (only for `ADMIN_IDS`):
-  - 👥 Jami foydalanuvchilar
+  - 👥 Jami foydalanuvchilar (enhanced with 24h stats and top 5)
   - 📣 Hisobotni yuborish (to `REPORT_CHAT_ID`)
   - ✉️ Xabar yuborish (broadcast)
   - 🎁 Sovrin matnini sozlash
-  - (Optional) 🏆 Eng yaxshi 20 ishtirokchi
+  - 📊 Google Sheets export (NEW - CSV export)
+  - 🏆 Eng yaxshi 20 ishtirokchi
+  - `/clear_admin_points` command to reset admin points
 - Optional daily report loop
 - SQLite storage at `data/bot.db`
 ## Setup
@@ -64,8 +67,10 @@ python main.py
   - "🎁 Sovrin matnini sozlash" — update the text shown in "🎁 Sovrinlar"
   - Optional: send the text "🏆 Eng yaxshi 20 ishtirokchi" to get top 20 by referrals
 
-## Future: Export to Excel
-- Not implemented yet; can be added via `pandas` or `openpyxl` to export the `users` table.
+## Data Export
+- **CSV Export**: Admins can use "📊 Google Sheets export" to download all user data as CSV
+- **Ready for Google Sheets**: CSV format is optimized for direct import into Google Sheets
+- **Comprehensive Data**: Includes User ID, Username, Names, Referrer, Join Date, Points
 
 ## Example .env
 ```env

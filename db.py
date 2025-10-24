@@ -20,7 +20,8 @@ class Database:
                 first_name TEXT,
                 last_name TEXT,
                 referrer_id INTEGER,
-                joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                channel_join_bonus INTEGER DEFAULT 0
             )
             """
         )
@@ -78,6 +79,33 @@ class Database:
         await cur.close()
         return int(row[0] if row and row[0] is not None else 0)
 
+    async def get_total_points(self, user_id: int) -> int:
+        """Get total points for a user (referrals + channel join bonus)"""
+        assert self._conn is not None
+        referral_count = await self.get_referral_count(user_id)
+        cur = await self._conn.execute("SELECT channel_join_bonus FROM users WHERE id = ?", (user_id,))
+        row = await cur.fetchone()
+        await cur.close()
+        channel_bonus = int(row[0] if row and row[0] is not None else 0)
+        return referral_count + channel_bonus
+
+    async def award_channel_join_bonus(self, user_id: int) -> bool:
+        """Award channel join bonus if not already given. Returns True if bonus was awarded."""
+        assert self._conn is not None
+        cur = await self._conn.execute("SELECT channel_join_bonus FROM users WHERE id = ?", (user_id,))
+        row = await cur.fetchone()
+        await cur.close()
+        
+        if row and row[0] == 1:
+            return False  # Already awarded
+        
+        await self._conn.execute(
+            "UPDATE users SET channel_join_bonus = 1 WHERE id = ?",
+            (user_id,)
+        )
+        await self._conn.commit()
+        return True
+
     async def total_users(self) -> int:
         assert self._conn is not None
         cur = await self._conn.execute("SELECT COUNT(*) FROM users")
@@ -98,16 +126,18 @@ class Database:
         return int(row[0] if row and row[0] is not None else 0)
     async def get_top_referrers(self, limit: int = 20) -> List[Tuple[int, Optional[str], Optional[str], Optional[str], int]]:
         """
-        Returns (user_id, username, first_name, last_name, referrals)
+        Returns (user_id, username, first_name, last_name, total_points)
         """
         assert self._conn is not None
         sql = (
             """
-            SELECT u2.id, u2.username, u2.first_name, u2.last_name, COUNT(u1.id) as referrals
-            FROM users u1
-            JOIN users u2 ON u2.id = u1.referrer_id
+            SELECT u2.id, u2.username, u2.first_name, u2.last_name, 
+                   (COUNT(u1.id) + u2.channel_join_bonus) as total_points
+            FROM users u2
+            LEFT JOIN users u1 ON u2.id = u1.referrer_id
             GROUP BY u2.id
-            ORDER BY referrals DESC
+            HAVING total_points > 0
+            ORDER BY total_points DESC
             LIMIT ?
             """
         )
@@ -139,4 +169,43 @@ class Database:
             (key, value),
         )
         await self._conn.commit()
+
+    async def get_all_users_data(self) -> List[Tuple[int, Optional[str], Optional[str], Optional[str], Optional[int], str, int, int]]:
+        """
+        Returns all users data for export:
+        (user_id, username, first_name, last_name, referrer_id, joined_at, referral_count, total_points)
+        """
+        assert self._conn is not None
+        sql = """
+            SELECT u2.id, u2.username, u2.first_name, u2.last_name, u2.referrer_id, u2.joined_at,
+                   COUNT(u1.id) as referral_count,
+                   (COUNT(u1.id) + u2.channel_join_bonus) as total_points
+            FROM users u2
+            LEFT JOIN users u1 ON u2.id = u1.referrer_id
+            GROUP BY u2.id
+            ORDER BY total_points DESC, u2.joined_at ASC
+        """
+        cur = await self._conn.execute(sql)
+        rows = await cur.fetchall()
+        await cur.close()
+        return [(int(r[0]), r[1], r[2], r[3], int(r[4]) if r[4] else None, r[5], int(r[6]), int(r[7])) for r in rows]
+
+    async def clear_user_points(self, user_id: int) -> bool:
+        """Clear all points for a specific user (reset channel bonus and remove referrals)"""
+        assert self._conn is not None
+        try:
+            # Reset channel join bonus
+            await self._conn.execute(
+                "UPDATE users SET channel_join_bonus = 0 WHERE id = ?",
+                (user_id,)
+            )
+            # Remove all referrals where this user was the referrer
+            await self._conn.execute(
+                "UPDATE users SET referrer_id = NULL WHERE referrer_id = ?",
+                (user_id,)
+            )
+            await self._conn.commit()
+            return True
+        except Exception:
+            return False
 

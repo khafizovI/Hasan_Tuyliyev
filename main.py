@@ -2,11 +2,13 @@ import asyncio
 import os
 import html
 import logging
+import json
+import tempfile
 from datetime import datetime, timedelta, time as dtime
 from typing import Optional
 
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, FSInputFile
 from aiogram.filters import CommandStart, Command
 from aiogram.filters.command import CommandObject
 from aiogram.client.default import DefaultBotProperties
@@ -109,9 +111,26 @@ async def ensure_subscribed(message: Message) -> bool:
 async def on_check_sub(cb: CallbackQuery) -> None:
     ok = await is_user_subscribed(cb.bot, cb.from_user.id)
     if ok or is_admin(cb.from_user.id):
+        # Award channel join bonus if not already given
+        bonus_awarded = await db.award_channel_join_bonus(cb.from_user.id)
+        
         await cb.answer("Obuna tasdiqlandi!", show_alert=False)
         try:
-            await cb.message.edit_text("Rahmat! Endi botdan foydalanishingiz mumkin.")
+            if bonus_awarded:
+                await cb.message.edit_text(
+                    "Rahmat! Endi botdan foydalanishingiz mumkin.\n"
+                    "🎉 Kanalga obuna bo'lganingiz uchun 1 ball oldingiz!\n\n"
+                    "💡 Qo'shimcha ball olish uchun:\n"
+                    "🔗 Referal havolangizni do'stlaringizga ulashing\n"
+                    "👥 Har bir yangi foydalanuvchi uchun 1 ball oling!"
+                )
+            else:
+                await cb.message.edit_text(
+                    "Rahmat! Endi botdan foydalanishingiz mumkin.\n\n"
+                    "💡 Ball olish uchun:\n"
+                    "🔗 Referal havolangizni do'stlaringizga ulashing\n"
+                    "👥 Har bir yangi foydalanuvchi uchun 1 ball oling!"
+                )
         except Exception:
             pass
         await cb.message.answer("Asosiy menyu:", reply_markup=main_menu())
@@ -146,7 +165,7 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
         try:
             display = f"@{user.username}" if user.username else (user.first_name or "Foydalanuvchi")
             safe_display = html.escape(display)
-            new_points = await db.get_referral_count(referrer_id)
+            new_points = await db.get_total_points(referrer_id)
             await message.bot.send_message(
                 referrer_id,
                 f"Tabriklaymiz! Sizning havolangiz orqali yangi foydalanuvchi qo‘shildi: {safe_display}.\n"
@@ -242,18 +261,66 @@ async def on_top20(message: Message) -> None:
     await message.answer("Eng yaxshi 20:\n" + "\n".join(lines))
 
 
+@router.message(F.text == "🏆 Top 10 ishtirokchi")
+async def on_top10_users(message: Message) -> None:
+    if not await ensure_subscribed(message):
+        return
+    
+    rows = await db.get_top_referrers(limit=10)
+    if not rows:
+        await message.answer("Hozircha ishtirokchilar yo'q.")
+        return
+
+    lines = ["🏆 <b>Top 10 ishtirokchi:</b>\n"]
+    for idx, (uid, username, first, last, cnt) in enumerate(rows, start=1):
+        display = f"@{username}" if username else (first or "")
+        if not display:
+            display = f"Foydalanuvchi {uid}"
+        # Escape any special HTML chars since default parse mode is HTML
+        safe_display = html.escape(display)
+        
+        # Add medals for top 3
+        if idx == 1:
+            medal = "🥇"
+        elif idx == 2:
+            medal = "🥈"
+        elif idx == 3:
+            medal = "🥉"
+        else:
+            medal = f"{idx}."
+            
+        lines.append(f"{medal} {safe_display} — <b>{cnt}</b> ball")
+
+    await message.answer("\n".join(lines))
+
 
 @router.message(F.text == "👥 Jami foydalanuvchilar")
 async def on_total_users(message: Message) -> None:
     if not is_admin(message.from_user.id):
         return
     total = await db.total_users()
-    await message.answer(f"Jami foydalanuvchilar: <b>{total}</b>")
+    new24 = await db.new_users_last_24h()
+    top_users = await db.get_top_referrers(limit=5)
+    
+    lines = [
+        f"👥 <b>Jami foydalanuvchilar:</b> {total}",
+        f"🆕 <b>Oxirgi 24 soatda:</b> {new24}",
+        ""
+    ]
+    
+    if top_users:
+        lines.append("🏆 <b>Top 5 ishtirokchi:</b>")
+        for idx, (uid, username, first, last, cnt) in enumerate(top_users, start=1):
+            display = f"@{username}" if username else (first or f"User {uid}")
+            safe_display = html.escape(display)
+            lines.append(f"{idx}. {safe_display} — {cnt} ball")
+    
+    await message.answer("\n".join(lines))
 @router.message(F.text == "📊 Ballarim")
 async def on_my_points(message: Message) -> None:
     if not await ensure_subscribed(message):
         return
-    points = await db.get_referral_count(message.from_user.id)
+    points = await db.get_total_points(message.from_user.id)
     await message.answer(f"Ballaringiz: <b>{points}</b>")
 
 
@@ -450,6 +517,99 @@ async def on_report_cmd(message: Message) -> None:
     except Exception as e:
         await message.answer(f"Hisobot yuborilmadi: {html.escape(str(e))}")
 
+
+@router.message(F.text == "📊 Google Sheets export")
+async def on_google_sheets_export(message: Message) -> None:
+    if not is_admin(message.from_user.id):
+        return
+    
+    try:
+        # Get all users data
+        users_data = await db.get_all_users_data()
+        total_users = len(users_data)
+        
+        if not users_data:
+            await message.answer("Foydalanuvchilar ma'lumotlari topilmadi.")
+            return
+        
+        # Create CSV content
+        csv_lines = [
+            "User ID,Username,First Name,Last Name,Referrer ID,Joined At,Referral Count,Total Points"
+        ]
+        
+        for user_id, username, first_name, last_name, referrer_id, joined_at, referral_count, total_points in users_data:
+            # Clean data for CSV
+            username_clean = (username or "").replace(",", ";")
+            first_name_clean = (first_name or "").replace(",", ";")
+            last_name_clean = (last_name or "").replace(",", ";")
+            referrer_str = str(referrer_id) if referrer_id else ""
+            
+            csv_lines.append(
+                f"{user_id},{username_clean},{first_name_clean},{last_name_clean},"
+                f"{referrer_str},{joined_at},{referral_count},{total_points}"
+            )
+        
+        csv_content = "\n".join(csv_lines)
+        
+        # Create temporary file
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False, encoding='utf-8') as temp_file:
+            temp_file.write(csv_content)
+            temp_file_path = temp_file.name
+        
+        try:
+            # Send file to admin
+            filename = f"users_export_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+            document = FSInputFile(temp_file_path, filename=filename)
+            await message.bot.send_document(
+                message.chat.id,
+                document,
+                caption=f"📊 <b>Barcha foydalanuvchilar ma'lumotlari</b>\n\n"
+                       f"👥 Jami: <b>{total_users}</b> foydalanuvchi\n"
+                       f"📅 Sana: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
+                       f"💡 Bu faylni Google Sheets'ga import qilishingiz mumkin"
+            )
+            await message.answer("✅ Foydalanuvchilar ma'lumotlari muvaffaqiyatli eksport qilindi!")
+            
+        finally:
+            # Clean up temporary file
+            try:
+                os.unlink(temp_file_path)
+            except:
+                pass
+                
+    except Exception as e:
+        logging.exception("Google Sheets export error: %s", e)
+        await message.answer(f"❌ Eksport qilishda xatolik yuz berdi: {html.escape(str(e))}")
+
+
+@router.message(Command("clear_admin_points"))
+async def clear_admin_points(message: Message) -> None:
+    if not is_admin(message.from_user.id):
+        return
+    
+    try:
+        cleared_count = 0
+        failed_count = 0
+        
+        for admin_id in ADMIN_IDS:
+            success = await db.clear_user_points(admin_id)
+            if success:
+                cleared_count += 1
+            else:
+                failed_count += 1
+        
+        await message.answer(
+            f"🔄 <b>Admin ballarini tozalash natijasi:</b>\n\n"
+            f"✅ Muvaffaqiyatli tozalandi: <b>{cleared_count}</b> admin\n"
+            f"❌ Xatolik: <b>{failed_count}</b> admin\n\n"
+            f"📊 Barcha admin ballar 0 ga qaytarildi"
+        )
+        
+    except Exception as e:
+        logging.exception("Clear admin points error: %s", e)
+        await message.answer(f"❌ Admin ballarini tozalashda xatolik: {html.escape(str(e))}")
+
+
 @router.message(F.text == "🎁 Sovrin matnini sozlash")
 async def admin_prize_edit_start(message: Message, state: FSMContext) -> None:
     if not is_admin(message.from_user.id):
@@ -473,7 +633,7 @@ async def on_subscribe(message: Message) -> None:
 async def on_my_points_alt(message: Message) -> None:
     if not await ensure_subscribed(message):
         return
-    points = await db.get_referral_count(message.from_user.id)
+    points = await db.get_total_points(message.from_user.id)
     await message.answer(f"Ballaringiz: {points}")
 
 @router.message(F.text == "🌐 Internetda biz")
